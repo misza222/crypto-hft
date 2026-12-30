@@ -1,0 +1,14 @@
+sequenceDiagram
+    participant C as Consumer (strategy / simulator / LLM)
+    participant S as Serving API
+    participant CS as Clean store
+    participant RS as Reliability store
+    participant M as Mode transform
+    C->>S: subscribe(parameters, subjects, mode, as_of / shift, capabilities)
+    S->>CS: stream envelopes with ingested_time at or before serve clock
+    CS-->>S: DataEnvelope
+    S->>RS: lookup in precomputed in-memory snapshot (as-of serve clock, under 1 ms)
+    RS-->>S: ReliabilityScore
+    S->>M: join, apply mode (identity / as-of / shift + anonymise)
+    M-->>S: ServedRecord (only implemented parameters)
+    S-->>C: ServedRecord stream

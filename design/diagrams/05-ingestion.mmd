@@ -1,0 +1,17 @@
+flowchart TB
+    subgraph CONN["Per-source connector (one per source)"]
+        POLL["Poller / stream client<br/>REST, WebSocket, RSS, file drop"]
+        RETRY["Reconnect + backfill<br/>gap detection on ingested_time"]
+    end
+    DEDUP["Dedup<br/>hash of source payload + source record id"]
+    NORM["Normaliser<br/>to DataEnvelope, UTC everywhere"]
+    VAL{"Validator<br/>schema ok?<br/>source + parameter registered?"}
+    RAW[("Raw store<br/>append-only")]
+    REJ[("Reject / quarantine log<br/>unregistered or malformed")]
+    MET["Metrics<br/>records/min, gaps, lateness<br/>published_time to ingested_time"]
+
+    POLL --> DEDUP --> NORM --> VAL
+    VAL -- yes --> RAW
+    VAL -- no --> REJ
+    RETRY --> POLL
+    NORM --> MET

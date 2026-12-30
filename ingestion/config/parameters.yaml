@@ -1,0 +1,39 @@
+# Parameter registry (POC: plain YAML — see design section 3.2)
+# is_tick: true  -> reliability is +1.0 by rule, never graded
+# reliability_class: exchange_native -> starts at the 0.8 trusted-class prior,
+#                    graded normally, capped at 0.95 (design section 8)
+parameters:
+  - parameter_id: trade
+    value_type: json
+    unit: "trade print (price, amount, side)"
+    default_frequency: "per trade"
+    is_tick: true
+    description: "Individual executed trades from the exchange feed"
+  - parameter_id: book_snapshot_1s
+    value_type: json
+    unit: "top-20 bids/asks snapshot"
+    default_frequency: "1s"
+    is_tick: true
+    description: "Order book snapshot taken once per second (POC depth policy)"
+  - parameter_id: funding_rate
+    value_type: json
+    unit: "rate per funding interval"
+    default_frequency: "per funding update"
+    is_tick: false
+    reliability_class: exchange_native
+    prior: 0.8
+    description: "Perpetual funding rate published by the exchange"
+  - parameter_id: open_interest
+    value_type: json
+    unit: "contracts / base currency"
+    default_frequency: "per poll (30s in POC)"
+    is_tick: false
+    reliability_class: exchange_native
+    prior: 0.8
+    description: "Open interest published by the exchange"
+  - parameter_id: gap_record
+    value_type: json
+    unit: "interval description"
+    default_frequency: "on detection"
+    is_tick: false
+    description: "Internal record marking an interval that could not be backfilled"

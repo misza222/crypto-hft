@@ -1,0 +1,43 @@
+flowchart TB
+    subgraph ING["Ingestion"]
+        CONN["Connector per source<br/>implements ISourceConnector"]
+        NORM["Normaliser<br/>source format to DataEnvelope"]
+        VAL["Envelope validator<br/>schema + registry check"]
+        RAW[("Raw store<br/>append-only, immutable")]
+    end
+
+    subgraph MODEL["Canonical Data Model"]
+        REG[("Source & Parameter Registry")]
+        CLEAN["Cleaning transforms<br/>versioned, v1, v2, ..."]
+        CLEANSTORE[("Clean store<br/>derived from raw, rebuildable")]
+        LEDGER[("Reliability ledger<br/>resolved outcomes per source")]
+    end
+
+    subgraph RELM["Reliability Module"]
+        EMP["Empirical scorer<br/>track record: IC, Brier, revision rate, lateness"]
+        ANOM["Anomaly / manipulation detector<br/>ML/DL: bots, divergence, behaviour change"]
+        COMB["Score combiner<br/>per source x parameter x regime<br/>walk-forward trained only"]
+        SCORE[("Reliability store<br/>derived data, versioned by model")]
+    end
+
+    subgraph SERVING["Serving"]
+        API["Query / stream API<br/>IDataService"]
+        JOIN["Joiner<br/>record + reliability + flags"]
+        MODE{"Mode transform<br/>live: identity<br/>replay: as-of filter<br/>blind: +N weeks shift, optional anonymise"}
+        CAP["Capability filter<br/>drop parameters the consumer<br/>has not implemented"]
+    end
+
+    CONN --> NORM --> VAL --> RAW
+    VAL -. checks .-> REG
+    RAW --> CLEAN --> CLEANSTORE
+    CLEANSTORE --> EMP
+    CLEANSTORE --> ANOM
+    LEDGER --> EMP
+    EMP --> COMB
+    ANOM --> COMB
+    COMB --> SCORE
+    CLEANSTORE --> JOIN
+    SCORE --> JOIN
+    JOIN --> MODE --> CAP --> API
+    API --> CONS["Consumers"]
+    CONS -. realised outcomes .-> LEDGER

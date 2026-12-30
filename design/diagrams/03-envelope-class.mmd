@@ -1,0 +1,31 @@
+classDiagram
+    class DataEnvelope {
+        +string record_id
+        +string source_id
+        +string parameter_id
+        +string subject_id
+        +datetime event_time
+        +datetime published_time
+        +datetime ingested_time
+        +Value value
+        +string schema_version
+        +string cleaning_version
+        +map~string,string~ attributes
+        +bytes raw_ref
+    }
+    class Value {
+        <<union>>
+        +float number
+        +string text
+        +bool flag
+        +float[] vector
+        +map json
+    }
+    class ServedRecord {
+        +DataEnvelope envelope
+        +float reliability  (signed, -1.0 to 1.0; ticks +1.0)
+        +string reliability_model_version
+        +string[] flags
+    }
+    DataEnvelope --> Value
+    ServedRecord --> DataEnvelope

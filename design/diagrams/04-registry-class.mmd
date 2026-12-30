@@ -1,0 +1,24 @@
+classDiagram
+    class SourceDescriptor {
+        +string source_id
+        +string kind
+        +string connector_class
+        +string[] provides_parameters
+        +string licence_notes
+        +bool enabled
+    }
+    class ParameterDescriptor {
+        +string parameter_id
+        +string value_type
+        +string unit
+        +string default_frequency
+        +bool is_tick
+        +string description
+    }
+    class ConsumerCapability {
+        +string consumer_id
+        +string[] implemented_parameters
+        +string min_schema_version
+    }
+    SourceDescriptor --> ParameterDescriptor : provides
+    ConsumerCapability --> ParameterDescriptor : implements subset

@@ -1,0 +1,24 @@
+flowchart TB
+    IN["Inputs<br/>clean records, reliability ledger of resolved outcomes,<br/>cross-source values for the same parameter"]
+    subgraph EMP["Empirical scorer (core, arithmetic)"]
+        TR["Track record<br/>IC and Brier of past signals vs realised outcomes"]
+        REV["Revision behaviour<br/>how often / how much the source restates values"]
+        LATE["Lateness and completeness<br/>delay distribution, missing periods"]
+        AGR["Cross-source agreement<br/>deviation from peer sources on same parameter"]
+    end
+    subgraph ML["Anomaly layer (ML/DL, on top)"]
+        BOT["Bot / coordination detection<br/>social sources"]
+        DIV["Feed divergence<br/>1 source vs venue consensus"]
+        DRIFT["Behaviour change<br/>source distribution shift"]
+    end
+    COMB["Combiner<br/>signed score -1.0 to 1.0, shrinkage to 0<br/>precomputed, walk-forward trained, versioned"]
+    OUT[("Reliability store<br/>precomputed score snapshots<br/>score + model version + valid_from + flags")]
+    TICK["Tick rule<br/>is_tick parameters bypass scoring"]
+    CONST["constant +1.0"]
+
+    IN --> TR & REV & LATE & AGR
+    IN --> BOT & DIV & DRIFT
+    TR & REV & LATE & AGR --> COMB
+    BOT & DIV & DRIFT --> COMB
+    COMB --> OUT
+    TICK --> CONST --> OUT

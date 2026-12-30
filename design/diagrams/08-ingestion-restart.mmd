@@ -1,0 +1,17 @@
+flowchart TB
+    CRASH["Ingestion restarts<br/>(crash, deploy, power loss)"]
+    LOAD["Load checkpoints<br/>per source stream: last source sequence / cursor,<br/>last durable raw offset"]
+    OVERLAP["Resubscribe with deliberate overlap<br/>re-request from checkpoint minus safety window<br/>(e.g. last 5 minutes or last 1,000 records)"]
+    SEQCHK{"Sequence continuity check<br/>first new sequence = checkpoint + 1?"}
+    BACKFILL["Backfill the hole via REST history<br/>trades, candles, funding, OI are queryable"]
+    GAPREC["Gap cannot be backfilled<br/>(e.g. live-only liquidation or social stream):<br/>write an explicit GapRecord for the interval"]
+    DEDUP["Dedup on write absorbs the overlap<br/>deterministic record_id, insert-if-absent"]
+    LIVE["Normal live ingestion resumes"]
+    WAL["Raw write-ahead rule (always on):<br/>payload is durable in the raw store<br/>BEFORE the checkpoint advances"]
+
+    CRASH --> LOAD --> OVERLAP --> DEDUP --> SEQCHK
+    SEQCHK -- yes --> LIVE
+    SEQCHK -- "no, hole ahead of checkpoint" --> BACKFILL --> LIVE
+    BACKFILL -- source cannot serve it --> GAPREC --> LIVE
+    WAL -. governs .-> LOAD
+    WAL -. governs .-> DEDUP

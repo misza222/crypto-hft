@@ -1,0 +1,23 @@
+flowchart LR
+    subgraph EXT["External sources"]
+        EX["Exchange feeds<br/>ticks, book, funding, OI"]
+        ON["On-chain / fundamentals<br/>DefiLlama, Glassnode, CryptoQuant"]
+        SOC["Social / community<br/>X, Reddit, forums, Telegram"]
+        MAC["Macro / events<br/>FRED, ETF flows, calendars, Polymarket"]
+    end
+
+    ING["1. Data Ingestion Module<br/>connectors, normalisation, raw store"]
+    REL["3. Reliability Module<br/>derived data: reliability in 0.0 to 1.0<br/>ticks fixed at 1.0"]
+    SERV["4. Data Serving Module<br/>live / replay / blind modes"]
+    DM[("2. Canonical Data Model<br/>registry + envelopes + raw/clean stores")]
+
+    EX --> ING
+    ON --> ING
+    SOC --> ING
+    MAC --> ING
+    ING --> DM
+    DM --> REL
+    REL --> DM
+    DM --> SERV
+    SERV --> DEC["Decision-maker module<br/>strategies / simulator / LLM adjudicator"]
+    OUT["Outcomes<br/>fills, realised returns"] --> REL
