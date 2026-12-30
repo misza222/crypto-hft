@@ -43,11 +43,18 @@ the restart backfill and dedup counters in the final log line are the test.
 ### Tests
 
 ```sh
-python ingestion/tests/test_store_restart.py
+python -m unittest discover -s ingestion/tests -v
 ```
 
-Verifies dedup, checkpoint persistence and duplicate absorption across a
-simulated crash/restart without needing network access.
+Standard-library unittest only, no extra dependencies, no network. The
+suite covers: dedup/checkpoint/restart across a simulated crash; record-id
+determinism; registry quarantine (unregistered parameter, wrong value
+type); gap queueing and merging; repair outcomes (repaired hole and
+late live arrival write no GapRecord; an unrecoverable hole writes
+exactly 1); and OKX history-trades paging against a stub that reproduces
+the exchange's real semantics (50-trade pages, newest-first windows) —
+the behaviour that broke gap repair twice on 2026-12-30. New code lands
+with tests in the same commit.
 
 ## Status
 

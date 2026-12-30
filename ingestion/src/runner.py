@@ -42,11 +42,16 @@ class Ingestion:
         self._pending_gaps: dict[str, list[list[int]]] = {}
         self._gap_attempts: dict[tuple[str, int, int], int] = {}
         self._seen_trade_ids: dict[str, set[int]] = {}
+        self.repair_interval_s = 5.0   # configurable so tests run fast
+        self.repair_rounds = 3
         self._stop = asyncio.Event()
 
     # -- validation (design section 4: registered-parameter check) ----------
     def accept(self, env) -> bool:
         if not self.registry.is_registered(env.source_id, env.parameter_id):
+            self.stats["quarantined"] += 1
+            return False
+        if not self.registry.value_matches_type(env.parameter_id, env.value):
             self.stats["quarantined"] += 1
             return False
         if self.store.insert(env):
@@ -114,7 +119,7 @@ class Ingestion:
         rounds is declared unrecoverable — once, as a single GapRecord for
         the whole remaining range, not one record per failed batch."""
         while not self._stop.is_set():
-            await asyncio.sleep(5)
+            await asyncio.sleep(self.repair_interval_s)
             for symbol, ranges in list(self._pending_gaps.items()):
                 still_pending = []
                 for start, end in ranges:
@@ -138,12 +143,12 @@ class Ingestion:
                         continue
                     attempts = self._gap_attempts.get(key, 0) + 1
                     self._gap_attempts[key] = attempts
-                    if attempts >= 3:
+                    if attempts >= self.repair_rounds:
                         self.accept(make_gap_record(
                             symbol, "trade", str(missing[0]),
                             str(missing[-1]),
                             f"{len(missing)} trade ids unrecoverable "
-                            f"after 3 repair rounds"))
+                            f"after {self.repair_rounds} repair rounds"))
                         print(f"[gap] {symbol}: {len(missing)} trades "
                               f"unrecoverable, GapRecord written")
                         self._gap_attempts.pop(key, None)

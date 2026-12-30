@@ -30,3 +30,22 @@ class Registry:
 
     def parameter(self, parameter_id: str) -> dict:
         return self.parameters[parameter_id]
+
+    def value_matches_type(self, parameter_id: str, value) -> bool:
+        """Check a value against the parameter's declared value_type.
+
+        This is the second half of the ingestion validator from the design:
+        a vendor silently changing its payload shape must land in
+        quarantine, not in the clean store. Types: json (an object),
+        number, string, boolean.
+        """
+        declared = self.parameters.get(parameter_id, {}).get("value_type")
+        if declared == "json":
+            return isinstance(value, dict)
+        if declared == "number":
+            return isinstance(value, (int, float)) and not isinstance(value, bool)
+        if declared == "string":
+            return isinstance(value, str)
+        if declared == "boolean":
+            return isinstance(value, bool)
+        return True  # undeclared type: nothing to check against
