@@ -154,33 +154,44 @@ class OkxConnector:
                                                   limit=limit)
         return [normalise_trade(symbol, t) for t in trades]
 
-    async def backfill_trades_by_id(self, symbol: str, after_id: int,
-                                    count: int) -> list[DataEnvelope]:
-        """Fetch up to `count` trades with ids > after_id, oldest first.
+    async def backfill_trade_range(self, symbol: str, start_id: int,
+                                   end_id: int) -> list[DataEnvelope]:
+        """Fetch every trade with start_id <= id <= end_id, oldest first.
 
-        Uses OKX's history-trades endpoint, which pages by trade id:
-        `before=X` returns trades NEWER than X (newest first, max 100 per
-        call). The generic fetch_trades cannot do this — it returns the
-        latest page regardless of `since`, which is why id-based repair must
-        go through this endpoint. Verified against the live API 2026-12-30.
+        Uses OKX's history-trades endpoint, whose paging is easy to get
+        wrong (both facts verified against the live API 2026-12-30):
+        - a page holds at most 50 trades, whatever limit you ask for;
+        - `before=X` returns the 50 NEWEST trades with id > X — i.e. the
+          page closest to now, NOT the first page after X. On a busy symbol
+          a small gap is already more than 50 trades in the past by repair
+          time, so paging forward from the gap never reaches it.
+        - `after=X` returns the 50 newest trades with id < X. So a past
+          window is retrieved by walking BACKWARD from its end:
+          after=end+1, then after=<smallest id seen>, until start is
+          covered. Bounded at 40 pages (2,000 trades) per call.
         """
         await self.exchange.load_markets()
         inst_id = self.exchange.market(symbol)["id"]
-        out: list[DataEnvelope] = []
-        cursor = after_id
-        while len(out) < count:
+        want = end_id - start_id + 1
+        found: dict[int, DataEnvelope] = {}
+        cursor = end_id + 1
+        for _ in range(40):
+            if len(found) >= want:
+                break
             resp = await self.exchange.public_get_market_history_trades(
-                {"instId": inst_id, "before": str(cursor),
-                 "limit": str(min(100, count - len(out)))})
+                {"instId": inst_id, "after": str(cursor), "limit": "100"})
             rows = resp.get("data", [])
             if not rows:
                 break
-            envs = [normalise_history_trade(symbol, r) for r in rows]
-            new_ids = [int(e.source_native_id) for e in envs
-                       if int(e.source_native_id) > cursor]
-            if not new_ids:
+            ids = [int(r["tradeId"]) for r in rows]
+            for r in rows:
+                tid = int(r["tradeId"])
+                if start_id <= tid <= end_id:
+                    found[tid] = normalise_history_trade(symbol, r)
+            new_cursor = min(ids)
+            if new_cursor >= cursor:
                 break
-            out.extend(envs)
-            cursor = max(new_ids)
-        out.sort(key=lambda e: int(e.source_native_id))
-        return out[:count]
+            cursor = new_cursor
+            if cursor <= start_id:
+                break
+        return [found[i] for i in sorted(found)]

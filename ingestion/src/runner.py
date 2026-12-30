@@ -120,8 +120,8 @@ class Ingestion:
                 for start, end in ranges:
                     key = (symbol, start, end)
                     try:
-                        filled = await self.connector.backfill_trades_by_id(
-                            symbol, start - 1, end - start + 1)
+                        filled = await self.connector.backfill_trade_range(
+                            symbol, start, end)
                     except Exception as e:  # noqa: BLE001
                         print(f"[repair-error] {symbol} {start}-{end}: "
                               f"{type(e).__name__}: {str(e)[:150]}")
