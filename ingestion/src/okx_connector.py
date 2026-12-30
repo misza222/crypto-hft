@@ -34,6 +34,19 @@ def normalise_trade(symbol: str, trade: dict) -> DataEnvelope:
                "side": trade.get("side"), "cost": trade.get("cost")})
 
 
+def normalise_history_trade(symbol: str, row: dict) -> DataEnvelope:
+    """Normalise a raw OKX history-trades row (tradeId/px/sz/side/ts)."""
+    ts = _iso_from_ms(int(row["ts"]))
+    price = float(row["px"])
+    amount = float(row["sz"])
+    return DataEnvelope(
+        source_id=SOURCE_ID, parameter_id="trade", subject_id=symbol,
+        event_time=ts, published_time=ts, ingested_time=utc_now_iso(),
+        source_native_id=str(row["tradeId"]),
+        value={"price": price, "amount": amount, "side": row.get("side"),
+               "cost": price * amount})
+
+
 def normalise_book(symbol: str, book: dict) -> DataEnvelope:
     ts = _iso_from_ms(book.get("timestamp"))
     return DataEnvelope(
@@ -88,7 +101,8 @@ class OkxConnector:
         # On a direct connection no proxy variables are set and all of this
         # is a no-op.
         options = {"enableRateLimit": True, "timeout": 60000,
-                   "options": {"include_OS_certificates": True}}
+                   "options": {"include_OS_certificates": True,
+                               "tradesLimit": 10000}}
         import os
         proxy = (os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
                  or os.environ.get("ALL_PROXY") or os.environ.get("all_proxy"))
@@ -139,3 +153,34 @@ class OkxConnector:
         trades = await self.exchange.fetch_trades(symbol, since=since_ms,
                                                   limit=limit)
         return [normalise_trade(symbol, t) for t in trades]
+
+    async def backfill_trades_by_id(self, symbol: str, after_id: int,
+                                    count: int) -> list[DataEnvelope]:
+        """Fetch up to `count` trades with ids > after_id, oldest first.
+
+        Uses OKX's history-trades endpoint, which pages by trade id:
+        `before=X` returns trades NEWER than X (newest first, max 100 per
+        call). The generic fetch_trades cannot do this — it returns the
+        latest page regardless of `since`, which is why id-based repair must
+        go through this endpoint. Verified against the live API 2026-12-30.
+        """
+        await self.exchange.load_markets()
+        inst_id = self.exchange.market(symbol)["id"]
+        out: list[DataEnvelope] = []
+        cursor = after_id
+        while len(out) < count:
+            resp = await self.exchange.public_get_market_history_trades(
+                {"instId": inst_id, "before": str(cursor),
+                 "limit": str(min(100, count - len(out)))})
+            rows = resp.get("data", [])
+            if not rows:
+                break
+            envs = [normalise_history_trade(symbol, r) for r in rows]
+            new_ids = [int(e.source_native_id) for e in envs
+                       if int(e.source_native_id) > cursor]
+            if not new_ids:
+                break
+            out.extend(envs)
+            cursor = max(new_ids)
+        out.sort(key=lambda e: int(e.source_native_id))
+        return out[:count]

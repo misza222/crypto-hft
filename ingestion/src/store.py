@@ -54,14 +54,20 @@ class RawStore:
 
     # -- writes ------------------------------------------------------------
     def insert(self, env: DataEnvelope) -> bool:
-        """Insert-if-absent. Returns True if stored, False if duplicate."""
+        """Insert-if-absent. Returns True if stored, False if duplicate.
+
+        Deliberately does NOT commit per record: a commit (fsync) per trade
+        makes ingestion slower than the feed, which overflows the WebSocket
+        cache and manufactures the very gaps we are trying to avoid. Commits
+        happen in flush() (every few seconds), after the Parquet write, so
+        the dedup index never claims records that are not durable.
+        """
         cur = self.db.execute(
             "INSERT OR IGNORE INTO seen_records (record_id) VALUES (?)",
             (env.record_id,))
         if cur.rowcount == 0:
             self.duplicates_absorbed += 1
             return False
-        self.db.commit()
         self._buffer.append(env)
         return True
 
@@ -99,6 +105,7 @@ class RawStore:
             pq.write_table(table, part_dir / name, compression="zstd")
             written.append(part_dir / name)
         self._buffer = []
+        self.db.commit()  # dedup index becomes durable only after the data is
         return written
 
     # -- checkpoints ---------------------------------------------------------

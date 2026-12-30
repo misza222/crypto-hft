@@ -37,6 +37,11 @@ class Ingestion:
         self.stats = {"stored": 0, "quarantined": 0}
         self._last_trade_id: dict[str, int] = {}
         self._last_trade_ts_ms: dict[str, int] = {}
+        # Gap repair state: pending missing id ranges per symbol, and the
+        # set of trade ids actually received (bounded, for missing checks).
+        self._pending_gaps: dict[str, list[list[int]]] = {}
+        self._gap_attempts: dict[tuple[str, int, int], int] = {}
+        self._seen_trade_ids: dict[str, set[int]] = {}
         self._stop = asyncio.Event()
 
     # -- validation (design section 4: registered-parameter check) ----------
@@ -63,37 +68,88 @@ class Ingestion:
             print(f"[restart] {stream}: backfilled {len(backfill)} trades "
                   f"from overlap window")
         async for env in self.connector.stream_trades(symbol):
-            await self._check_trade_gap(symbol, env)
             self._note_trade(symbol, env)
             self.accept(env)
 
     def _note_trade(self, symbol: str, env):
-        if env.source_native_id and env.source_native_id.isdigit():
-            self._last_trade_id[symbol] = int(env.source_native_id)
-        ts = datetime.fromisoformat(env.event_time).timestamp() * 1000
-        self._last_trade_ts_ms[symbol] = int(ts)
+        """Track the id sequence and QUEUE any hole for the repair loop.
 
-    async def _check_trade_gap(self, symbol: str, env):
+        This runs in the hot path of the live stream, so it must never do
+        network I/O: an earlier version backfilled synchronously here, and
+        while it waited on REST the WebSocket cache overflowed and dropped
+        more trades — a gap-generating cascade (320k duplicate backfill
+        records in the 2026-12-30 Mac run). Repair is the repair loop's job.
+        """
         if not env.source_native_id or not env.source_native_id.isdigit():
             return
         new_id = int(env.source_native_id)
+        seen = self._seen_trade_ids.setdefault(symbol, set())
+        seen.add(new_id)
+        if len(seen) > 300000:  # bound memory; old ids no longer repairable
+            seen = set(sorted(seen)[-150000:])
+            self._seen_trade_ids[symbol] = seen
         last_id = self._last_trade_id.get(symbol)
-        if last_id is None or new_id <= last_id + 1:
-            return
-        # Sequence jumped: try to backfill the hole from REST history.
-        since = self._last_trade_ts_ms.get(symbol, 0)
-        filled = await self.connector.backfill_trades(symbol, since_ms=since)
-        filled_ids = {e.source_native_id for e in filled}
-        for e in filled:
-            self.accept(e)
-        missing = [i for i in range(last_id + 1, new_id)
-                   if str(i) not in filled_ids]
-        if missing:
-            self.accept(make_gap_record(
-                symbol, "trade", str(missing[0]), str(missing[-1]),
-                f"{len(missing)} trade ids unrecoverable after backfill"))
-            print(f"[gap] {symbol}: {len(missing)} trades unrecoverable, "
-                  f"GapRecord written")
+        if last_id is not None and new_id > last_id + 1:
+            self._queue_gap(symbol, last_id + 1, new_id - 1)
+        if last_id is None or new_id > last_id:
+            self._last_trade_id[symbol] = new_id
+        ts = datetime.fromisoformat(env.event_time).timestamp() * 1000
+        self._last_trade_ts_ms[symbol] = int(ts)
+
+    def _queue_gap(self, symbol: str, start: int, end: int):
+        ranges = self._pending_gaps.setdefault(symbol, [])
+        ranges.append([start, end])
+        ranges.sort()
+        merged: list[list[int]] = []
+        for r in ranges:
+            if merged and r[0] <= merged[-1][1] + 1:
+                merged[-1][1] = max(merged[-1][1], r[1])
+            else:
+                merged.append(r)
+        self._pending_gaps[symbol] = merged
+
+    async def repair_loop(self):
+        """Background gap repair: fill queued id ranges from OKX
+        history-trades (paged by trade id). A range that survives 3 repair
+        rounds is declared unrecoverable — once, as a single GapRecord for
+        the whole remaining range, not one record per failed batch."""
+        while not self._stop.is_set():
+            await asyncio.sleep(5)
+            for symbol, ranges in list(self._pending_gaps.items()):
+                still_pending = []
+                for start, end in ranges:
+                    key = (symbol, start, end)
+                    try:
+                        filled = await self.connector.backfill_trades_by_id(
+                            symbol, start - 1, end - start + 1)
+                    except Exception as e:  # noqa: BLE001
+                        print(f"[repair-error] {symbol} {start}-{end}: "
+                              f"{type(e).__name__}: {str(e)[:150]}")
+                        filled = []
+                    for env in filled:
+                        fid = int(env.source_native_id)
+                        self._seen_trade_ids.setdefault(symbol, set()).add(fid)
+                        self.accept(env)
+                    seen = self._seen_trade_ids.get(symbol, set())
+                    missing = [i for i in range(start, end + 1)
+                               if i not in seen]
+                    if not missing:
+                        self._gap_attempts.pop(key, None)
+                        continue
+                    attempts = self._gap_attempts.get(key, 0) + 1
+                    self._gap_attempts[key] = attempts
+                    if attempts >= 3:
+                        self.accept(make_gap_record(
+                            symbol, "trade", str(missing[0]),
+                            str(missing[-1]),
+                            f"{len(missing)} trade ids unrecoverable "
+                            f"after 3 repair rounds"))
+                        print(f"[gap] {symbol}: {len(missing)} trades "
+                              f"unrecoverable, GapRecord written")
+                        self._gap_attempts.pop(key, None)
+                    else:
+                        still_pending.append([missing[0], missing[-1]])
+                self._pending_gaps[symbol] = still_pending
 
     # -- other streams ---------------------------------------------------------
     async def run_simple(self, stream_coro):
@@ -127,7 +183,8 @@ class Ingestion:
                     f"okx|trade|{symbol}", f"{tid}|{ts}", utc_now_iso())
 
     async def run(self, symbols: list[str], duration: float | None):
-        tasks = [asyncio.create_task(self.flush_loop())]
+        tasks = [asyncio.create_task(self.flush_loop()),
+                 asyncio.create_task(self.repair_loop())]
         for symbol in symbols:
             tasks.append(asyncio.create_task(self.run_supervised(
                 f"trades {symbol}", lambda s=symbol: self.run_trades(s))))
